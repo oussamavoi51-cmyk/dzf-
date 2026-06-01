@@ -1,0 +1,578 @@
+-- Laceds hit desync
+-- Black themed with animated background dots
+-- Auto-saves config to workspace folder
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+local SWING_RATE = 0.08
+local DEFAULT_OFFSET = 1.5
+local DEFAULT_SPEED = 54.5
+local TELEPORT_DISTANCE = 15
+
+local CONFIG_PATH = "LacedsHitDesync/config.json"
+
+local AimbotState = {
+    enabled = true,
+    autoSwing = true,
+    teleportOffset = DEFAULT_OFFSET,
+    velocitySpeed = DEFAULT_SPEED,
+    lastSwing = 0,
+    cooldown = false,
+    keybind = Enum.KeyCode.V,
+}
+
+local Connections = {}
+
+-- // Config System
+local function saveConfig()
+    local success, _ = pcall(function()
+        local config = {
+            enabled = AimbotState.enabled,
+            autoSwing = AimbotState.autoSwing,
+            keybind = tostring(AimbotState.keybind):gsub("Enum.KeyCode.", "")
+        }
+        local json = game:GetService("HttpService"):JSONEncode(config)
+        if not isfolder("LacedsHitDesync") then
+            makefolder("LacedsHitDesync")
+        end
+        writefile(CONFIG_PATH, json)
+    end)
+    return success
+end
+
+local function loadConfig()
+    local success, result = pcall(function()
+        if isfile(CONFIG_PATH) then
+            local json = readfile(CONFIG_PATH)
+            local config = game:GetService("HttpService"):JSONDecode(json)
+            return config
+        end
+        return nil
+    end)
+    
+    if success and result then
+        if result.enabled ~= nil then AimbotState.enabled = result.enabled end
+        if result.autoSwing ~= nil then AimbotState.autoSwing = result.autoSwing end
+        if result.keybind then
+            local key = Enum.KeyCode[result.keybind]
+            if key then AimbotState.keybind = key end
+        end
+    end
+end
+
+-- // Nearest Player Finder
+local function getNearestPlayer()
+    local myChar = LocalPlayer.Character
+    if not myChar then return nil end
+    local myHrp = myChar:FindFirstChild("HumanoidRootPart")
+    if not myHrp then return nil end
+
+    local nearest = nil
+    local nearestDist = math.huge
+
+    for _, plr in pairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local dist = (myHrp.Position - hrp.Position).Magnitude
+                if dist < nearestDist then
+                    nearestDist = dist
+                    nearest = plr
+                end
+            end
+        end
+    end
+    return nearest
+end
+
+-- // Aimbot Logic
+local function getRealTargetPosition(target)
+    if not target then return nil, nil end
+    
+    local ghost = workspace:FindFirstChild("ServerGhost")
+    if ghost and ghost:IsA("BasePart") then
+        local targetChar = target.Character
+        local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+        if targetHrp then
+            local dist = (targetHrp.Position - ghost.Position).Magnitude
+            if dist < 30 then
+                return ghost.Position, ghost.CFrame
+            end
+        end
+    end
+    
+    local char = target.Character
+    if char then
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            return hrp.Position, hrp.CFrame
+        end
+    end
+    return nil, nil
+end
+
+local function getBat()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    local tool = char:FindFirstChild("Bat") or (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChild("Bat"))
+    if tool and tool:IsA("Tool") then
+        if tool.Parent ~= char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then pcall(function() hum:EquipTool(tool) end) end
+        end
+        return tool
+    end
+    return nil
+end
+
+local function swingBat()
+    if AimbotState.cooldown then return end
+    local now = tick()
+    if now - AimbotState.lastSwing < SWING_RATE then return end
+    AimbotState.lastSwing = now
+    AimbotState.cooldown = true
+    task.delay(SWING_RATE, function() AimbotState.cooldown = false end)
+
+    pcall(function()
+        local bat = getBat()
+        if bat then
+            bat:Activate()
+            local remote = bat:FindFirstChildWhichIsA("RemoteEvent")
+            if remote then
+                local target = getNearestPlayer()
+                if target then
+                    local targetPos = getRealTargetPosition(target)
+                    if targetPos then
+                        remote:FireServer(targetPos)
+                    end
+                end
+                remote:FireServer()
+            end
+        end
+    end)
+end
+
+local function startAimbot()
+    if Connections.aimbot then return end
+    Connections.aimbot = RunService.Heartbeat:Connect(function()
+        if not AimbotState.enabled then return end
+
+        local myChar = LocalPlayer.Character
+        if not myChar then return end
+        local myHrp = myChar:FindFirstChild("HumanoidRootPart")
+        local myHum = myChar:FindFirstChildOfClass("Humanoid")
+        if not (myHrp and myHum) then return end
+
+        local target = getNearestPlayer()
+        if not target then
+            myHrp.Velocity = Vector3.zero
+            return
+        end
+
+        local targetPos, targetCF = getRealTargetPosition(target)
+        if not targetPos then return end
+
+        local lookVec = targetCF and targetCF.LookVector or Vector3.new(0,0,1)
+        local offsetPos = targetPos + lookVec * AimbotState.teleportOffset
+        local distance = (myHrp.Position - targetPos).Magnitude
+
+        if distance > TELEPORT_DISTANCE then
+            myHrp.CFrame = CFrame.new(offsetPos)
+            myHum:MoveTo(offsetPos)
+        else
+            local direction = (offsetPos - myHrp.Position).Unit
+            myHrp.Velocity = direction * AimbotState.velocitySpeed
+        end
+
+        if AimbotState.autoSwing then
+            swingBat()
+        end
+    end)
+end
+
+-- // UI Setup
+local Folder = Instance.new("Folder")
+Folder.Name = "HiddenUI"
+Folder.Parent = CoreGui
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "LacedsHitDesync"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 999
+ScreenGui.Parent = Folder
+
+local EXPANDED_HEIGHT = 200
+local COLLAPSED_HEIGHT = 46
+local isCollapsed = false
+
+local Frame = Instance.new("Frame")
+Frame.Size = UDim2.new(0, 260, 0, EXPANDED_HEIGHT)
+Frame.Position = UDim2.new(0.5, -130, 0.5, -100)
+Frame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+Frame.BackgroundTransparency = 0
+Frame.BorderSizePixel = 0
+Frame.ClipsDescendants = true
+Frame.Active = true
+Frame.Parent = ScreenGui
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 12)
+UICorner.Parent = Frame
+
+local UIStroke = Instance.new("UIStroke")
+UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+UIStroke.Thickness = 1.5
+UIStroke.Color = Color3.fromRGB(60, 60, 60)
+UIStroke.Parent = Frame
+
+-- // Animated Background Dots
+local DotContainer = Instance.new("Frame")
+DotContainer.Name = "DotContainer"
+DotContainer.BackgroundTransparency = 1
+DotContainer.Size = UDim2.new(1, 0, 1, 0)
+DotContainer.ZIndex = 0
+DotContainer.Parent = Frame
+
+for i = 1, 50 do
+    local dot = Instance.new("Frame")
+    local size = math.random(2, 4)
+    dot.Size = UDim2.new(0, size, 0, size)
+    dot.Position = UDim2.new(math.random(5, 95) / 100, 0, math.random(5, 95) / 100, 0)
+    dot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    dot.BackgroundTransparency = math.random(5, 8) / 10
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 0
+    dot.Parent = DotContainer
+    
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = dot
+    
+    task.spawn(function()
+        while dot and dot.Parent do
+            local dur = math.random(25, 60) / 10
+            local newX = math.clamp(math.random(5, 95) / 100, 0.02, 0.98)
+            local newY = math.clamp(math.random(5, 95) / 100, 0.02, 0.98)
+            local newTrans = math.random(5, 8) / 10
+            
+            TweenService:Create(dot, TweenInfo.new(dur, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+                Position = UDim2.new(newX, 0, newY, 0),
+                BackgroundTransparency = newTrans
+            }):Play()
+            
+            task.wait(dur)
+        end
+    end)
+end
+
+-- // Title Bar
+local TitleBar = Instance.new("Frame")
+TitleBar.BackgroundColor3 = Color3.fromRGB(5, 5, 5)
+TitleBar.BorderSizePixel = 0
+TitleBar.Position = UDim2.new(0, 0, 0, 0)
+TitleBar.Size = UDim2.new(1, 0, 0, 42)
+TitleBar.ZIndex = 2
+TitleBar.Parent = Frame
+
+local TitleBarCorner = Instance.new("UICorner")
+TitleBarCorner.CornerRadius = UDim.new(0, 12)
+TitleBarCorner.Parent = TitleBar
+
+local TitleBarFix = Instance.new("Frame")
+TitleBarFix.BackgroundColor3 = Color3.fromRGB(5, 5, 5)
+TitleBarFix.BorderSizePixel = 0
+TitleBarFix.Position = UDim2.new(0, 0, 0, 30)
+TitleBarFix.Size = UDim2.new(1, 0, 0, 12)
+TitleBarFix.ZIndex = 2
+TitleBarFix.Parent = TitleBar
+
+local Separator = Instance.new("Frame")
+Separator.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+Separator.BorderSizePixel = 0
+Separator.Position = UDim2.new(0, 0, 0, 42)
+Separator.Size = UDim2.new(1, 0, 0, 1)
+Separator.ZIndex = 2
+Separator.Parent = Frame
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Position = UDim2.new(0, 14, 0, 0)
+TitleLabel.Size = UDim2.new(1, -60, 1, 0)
+TitleLabel.Font = Enum.Font.GothamBlack
+TitleLabel.Text = "LACEDS HIT DESYNC"
+TitleLabel.TextColor3 = Color3.new(1, 1, 1)
+TitleLabel.TextSize = 15
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.ZIndex = 3
+TitleLabel.Parent = TitleBar
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+CloseBtn.Position = UDim2.new(1, -36, 0.5, -13)
+CloseBtn.Size = UDim2.new(0, 26, 0, 26)
+CloseBtn.Font = Enum.Font.GothamBlack
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.new(1, 1, 1)
+CloseBtn.TextSize = 12
+CloseBtn.AutoButtonColor = false
+CloseBtn.ZIndex = 3
+CloseBtn.Parent = TitleBar
+
+local CloseCorner = Instance.new("UICorner")
+CloseCorner.CornerRadius = UDim.new(0, 6)
+CloseCorner.Parent = CloseBtn
+
+CloseBtn.MouseButton1Click:Connect(function()
+    ScreenGui:Destroy()
+end)
+
+-- // Content Frame
+local ContentFrame = Instance.new("Frame")
+ContentFrame.BackgroundTransparency = 1
+ContentFrame.Position = UDim2.new(0, 0, 0, 43)
+ContentFrame.Size = UDim2.new(1, 0, 1, -43)
+ContentFrame.ZIndex = 2
+ContentFrame.Parent = Frame
+
+-- // Toggle Builder
+local function addToggle(text, y, getter, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -16, 0, 36)
+    row.Position = UDim2.new(0, 8, 0, y)
+    row.BackgroundColor3 = Color3.fromRGB(22, 22, 22)
+    row.BackgroundTransparency = 0
+    row.BorderSizePixel = 0
+    row.ZIndex = 2
+    row.Parent = ContentFrame
+    
+    local rowCorner = Instance.new("UICorner")
+    rowCorner.CornerRadius = UDim.new(0, 10)
+    rowCorner.Parent = row
+    
+    local rowStroke = Instance.new("UIStroke")
+    rowStroke.Color = Color3.fromRGB(255, 255, 255)
+    rowStroke.Thickness = 1
+    rowStroke.Transparency = 0.75
+    rowStroke.Parent = row
+    
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Font = Enum.Font.GothamBlack
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.Position = UDim2.new(0, 10, 0, 0)
+    label.Text = text
+    label.TextSize = 13
+    label.Size = UDim2.new(1, -130, 1, 0)
+    label.ZIndex = 3
+    label.Parent = row
+    
+    local pillW, pillH, knobSz = 46, 24, 18
+    
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.new(0, pillW, 0, pillH)
+    pill.Position = UDim2.new(1, -pillW - 8, 0.5, -pillH / 2)
+    pill.BackgroundColor3 = Color3.new(1, 1, 1)
+    pill.BackgroundTransparency = 1
+    pill.BorderSizePixel = 0
+    pill.ZIndex = 3
+    pill.Parent = row
+    
+    local pillCorner = Instance.new("UICorner")
+    pillCorner.CornerRadius = UDim.new(1, 0)
+    pillCorner.Parent = pill
+    
+    local pillStroke = Instance.new("UIStroke")
+    pillStroke.Color = Color3.new(1, 1, 1)
+    pillStroke.Thickness = 0.5
+    pillStroke.Transparency = 0.75
+    pillStroke.Parent = pill
+    
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, knobSz, 0, knobSz)
+    knob.Position = UDim2.new(0, 2, 0.5, -knobSz / 2)
+    knob.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 4
+    knob.Parent = pill
+    
+    local knobCorner = Instance.new("UICorner")
+    knobCorner.CornerRadius = UDim.new(1, 0)
+    knobCorner.Parent = knob
+    
+    local ToggleBtn = Instance.new("TextButton")
+    ToggleBtn.Text = ""
+    ToggleBtn.BackgroundTransparency = 1
+    ToggleBtn.Size = UDim2.new(1, 0, 1, 0)
+    ToggleBtn.ZIndex = 5
+    ToggleBtn.Parent = pill
+    
+    local function updateToggle()
+        local state = getter()
+        TweenService:Create(pill, TweenInfo.new(0.15), {
+            BackgroundTransparency = state and 0.78 or 1
+        }):Play()
+        TweenService:Create(pillStroke, TweenInfo.new(0.15), {
+            Transparency = state and 0.2 or 0.75
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.15), {
+            BackgroundColor3 = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(55, 55, 55),
+            Position = state and UDim2.new(1, -knobSz - 2, 0.5, -knobSz / 2) or UDim2.new(0, 2, 0.5, -knobSz / 2)
+        }):Play()
+    end
+    
+    ToggleBtn.MouseButton1Click:Connect(function()
+        setter(not getter())
+        updateToggle()
+        saveConfig()
+    end)
+    
+    updateToggle()
+    return updateToggle
+end
+
+local updateAimbotToggle = addToggle("BAT AIMBOT", 8, 
+    function() return AimbotState.enabled end, 
+    function(v) AimbotState.enabled = v end)
+
+local updateSwingToggle = addToggle("AUTO SWING", 50, 
+    function() return AimbotState.autoSwing end, 
+    function(v) AimbotState.autoSwing = v end)
+
+-- // Keybind Row
+local KeybindRow = Instance.new("Frame")
+KeybindRow.Size = UDim2.new(1, -16, 0, 36)
+KeybindRow.Position = UDim2.new(0, 8, 0, 92)
+KeybindRow.BackgroundColor3 = Color3.fromRGB(22, 22, 22)
+KeybindRow.BackgroundTransparency = 0
+KeybindRow.BorderSizePixel = 0
+KeybindRow.ZIndex = 2
+KeybindRow.Parent = ContentFrame
+
+local KeybindRowCorner = Instance.new("UICorner")
+KeybindRowCorner.CornerRadius = UDim.new(0, 10)
+KeybindRowCorner.Parent = KeybindRow
+
+local KeybindRowStroke = Instance.new("UIStroke")
+KeybindRowStroke.Color = Color3.fromRGB(255, 255, 255)
+KeybindRowStroke.Thickness = 1
+KeybindRowStroke.Transparency = 0.75
+KeybindRowStroke.Parent = KeybindRow
+
+local KeybindLabel = Instance.new("TextLabel")
+KeybindLabel.BackgroundTransparency = 1
+KeybindLabel.TextXAlignment = Enum.TextXAlignment.Left
+KeybindLabel.Font = Enum.Font.GothamBlack
+KeybindLabel.TextColor3 = Color3.new(1, 1, 1)
+KeybindLabel.Position = UDim2.new(0, 10, 0, 0)
+KeybindLabel.Text = "KEYBIND"
+KeybindLabel.TextSize = 13
+KeybindLabel.Size = UDim2.new(1, -130, 1, 0)
+KeybindLabel.ZIndex = 3
+KeybindLabel.Parent = KeybindRow
+
+local KeybindBox = Instance.new("TextButton")
+KeybindBox.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+KeybindBox.Position = UDim2.new(1, -38, 0.5, -12)
+KeybindBox.Size = UDim2.new(0, 28, 0, 24)
+KeybindBox.Font = Enum.Font.GothamBlack
+KeybindBox.Text = "V"
+KeybindBox.TextColor3 = Color3.new(1, 1, 1)
+KeybindBox.TextSize = 11
+KeybindBox.AutoButtonColor = false
+KeybindBox.ZIndex = 3
+KeybindBox.Parent = KeybindRow
+
+local KeybindBoxCorner = Instance.new("UICorner")
+KeybindBoxCorner.CornerRadius = UDim.new(0, 6)
+KeybindBoxCorner.Parent = KeybindBox
+
+local KeybindStroke = Instance.new("UIStroke")
+KeybindStroke.Thickness = 1
+KeybindStroke.Color = Color3.fromRGB(70, 70, 70)
+KeybindStroke.Parent = KeybindBox
+
+-- // Variables
+local listeningForKey = false
+local guiDragging = false
+local dragStart = nil
+local startPos = nil
+
+-- // Dragging
+local function clampPosition(pos)
+    local screenSize = workspace.CurrentCamera.ViewportSize
+    local guiSize = Frame.AbsoluteSize
+    local maxX = screenSize.X - guiSize.X
+    local maxY = screenSize.Y - guiSize.Y
+    local x = math.clamp(pos.X.Offset, 0, math.max(0, maxX))
+    local y = math.clamp(pos.Y.Offset, 0, math.max(0, maxY))
+    return UDim2.new(0, x, 0, y)
+end
+
+TitleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        guiDragging = true
+        dragStart = input.Position
+        startPos = Frame.Position
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if guiDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        local newPos = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        Frame.Position = clampPosition(newPos)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        guiDragging = false
+    end
+end)
+
+-- // Keybind Change
+KeybindBox.MouseButton1Click:Connect(function()
+    listeningForKey = true
+    KeybindBox.Text = "..."
+    KeybindBox.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    
+    if listeningForKey then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            AimbotState.keybind = input.KeyCode
+            local keyName = tostring(input.KeyCode):gsub("Enum.KeyCode.", "")
+            KeybindBox.Text = keyName:sub(1, 2)
+            KeybindBox.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+            listeningForKey = false
+            saveConfig()
+        end
+    elseif input.KeyCode == AimbotState.keybind then
+        AimbotState.enabled = not AimbotState.enabled
+        updateAimbotToggle()
+        saveConfig()
+    end
+end)
+
+-- // Load Config & Init
+loadConfig()
+
+-- Update keybind box text from loaded config
+local loadedKeyName = tostring(AimbotState.keybind):gsub("Enum.KeyCode.", "")
+KeybindBox.Text = loadedKeyName:sub(1, 2)
+
+-- // Start Aimbot
+startAimbot()
+
+print("[Laceds hit desync] Loaded successfully! Config auto-saves.")
